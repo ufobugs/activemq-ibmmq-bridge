@@ -1,6 +1,9 @@
 #!/bin/sh
 set -eu
 
+# Set this to the JDK installation directory when needed.
+# export JAVA_HOME="/opt/jdk-21"
+
 if [ "$#" -gt 1 ]; then
     printf '%s\n' 'Usage: sh start.sh [bridge.properties]' >&2
     exit 2

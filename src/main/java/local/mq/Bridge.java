@@ -37,7 +37,7 @@ public final class Bridge {
     private Bridge(Config config) throws JMSException {
         this.config = config;
         sourceFactory = new ActiveMQConnectionFactory(config.sourceUrl());
-        sourceFactory.getPrefetchPolicy().setDurableTopicPrefetch(1);
+        sourceFactory.getPrefetchPolicy().setQueuePrefetch(1);
         sourceFactory.getRedeliveryPolicy().setMaximumRedeliveries(-1);
 
         targetFactory = new MQConnectionFactory();
@@ -98,18 +98,17 @@ public final class Bridge {
     private void forward() throws JMSException {
         AtomicReference<JMSException> connectionFailure = new AtomicReference<>();
         try (Connection source = connect(sourceFactory, config.sourceUser(), config.sourcePassword())) {
-            source.setClientID(config.clientId());
             source.setExceptionListener(error -> connectionFailure.compareAndSet(null, error));
             try (Session input = source.createSession(true, Session.SESSION_TRANSACTED);
-                 MessageConsumer consumer = input.createDurableSubscriber(
-                         input.createTopic(config.topic()), config.subscription());
+                 MessageConsumer consumer = input.createConsumer(input.createQueue(config.sourceQueue()));
                  Connection target = connect(targetFactory, config.targetUser(), config.targetPassword());
                  Session output = target.createSession(true, Session.SESSION_TRANSACTED);
                  MessageProducer producer = output.createProducer(targetQueue)) {
                 target.setExceptionListener(error -> connectionFailure.compareAndSet(null, error));
                 producer.setDeliveryMode(DeliveryMode.PERSISTENT);
                 source.start();
-                LOG.info(() -> "Forwarding " + config.topic() + " to " + config.targetQueue());
+                LOG.info(() -> "Forwarding ActiveMQ queue " + config.sourceQueue()
+                        + " to IBM MQ queue " + config.targetQueue());
 
                 while (!stopping.get()) {
                     JMSException failure = connectionFailure.get();
@@ -137,7 +136,7 @@ public final class Bridge {
         return user.isEmpty() ? factory.createConnection() : factory.createConnection(user, password);
     }
 
-    private record Config(String sourceUrl, String topic, String clientId, String subscription,
+    private record Config(String sourceUrl, String sourceQueue,
                           String sourceUser, String sourcePassword, String targetHost, int targetPort,
                           String targetManager, String targetChannel, String targetQueue, String targetUser,
                           String targetPassword, int retrySeconds) {
@@ -152,12 +151,14 @@ public final class Bridge {
             if (!queue.matches("[A-Za-z0-9._/%-]{1,48}")) {
                 throw new IllegalArgumentException("Invalid ibmmq.queue");
             }
-            return new Config(required(properties, "activemq.url"), required(properties, "activemq.topic"),
-                    required(properties, "activemq.clientId"), required(properties, "activemq.subscription"),
-                    sourceUser, password(sourceUser, "ACTIVEMQ_PASSWORD"),
+            return new Config(required(properties, "activemq.url"), required(properties, "activemq.queue"),
+                    sourceUser, password(sourceUser, properties.getProperty("activemq.password"),
+                            "activemq.password or the ACTIVEMQ_PASSWORD environment variable",
+                            "ACTIVEMQ_PASSWORD"),
                     required(properties, "ibmmq.host"), number(properties, "ibmmq.port", "1414", 65535),
                     required(properties, "ibmmq.queueManager"), required(properties, "ibmmq.channel"),
-                    queue, targetUser, password(targetUser, "IBMMQ_PASSWORD"),
+                    queue, targetUser, password(targetUser, null,
+                            "the IBMMQ_PASSWORD environment variable", "IBMMQ_PASSWORD"),
                     number(properties, "retry.seconds", "5", Integer.MAX_VALUE));
         }
 
@@ -169,13 +170,13 @@ public final class Bridge {
             return value;
         }
 
-        private static String password(String user, String variable) {
+        private static String password(String user, String configured, String location, String variable) {
             if (user.isEmpty()) {
                 return null;
             }
-            String password = System.getenv(variable);
+            String password = configured != null ? configured : System.getenv(variable);
             if (password == null) {
-                throw new IllegalArgumentException("Missing environment variable: " + variable);
+                throw new IllegalArgumentException("Set " + location);
             }
             return password;
         }

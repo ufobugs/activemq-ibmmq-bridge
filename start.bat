@@ -1,6 +1,9 @@
 @echo off
 setlocal
 
+rem Set this to the JDK installation directory when needed.
+rem set "JAVA_HOME=C:\Java\jdk-21"
+
 if not "%~2"=="" (
     >&2 echo Usage: start.bat [bridge.properties]
     exit /b 2
